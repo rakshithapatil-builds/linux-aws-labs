@@ -113,3 +113,136 @@ rm ~/rakshitha-aws-key.pem
 screenshots/01-ec2-securitygroup.png — EC2 running with Public IP
 screenshots/02-terminal-nginx.png — Terminal showing systemctl status nginx + curl localhost
 screenshots/03-browser-page.png — Browser showing my page
+
+
+
+
+
+## Lab 02 — S3 + IAM (Manual from Ubuntu WSL)
+Status: Done ✅
+Region: ap-south-1 (Mumbai)
+Tool: Ubuntu WSL only
+Cost: $0.00 — bucket + user deleted after lab
+## What I Did
+I created storage on AWS (S3), hosted a website on it without any server, and created an IAM user who can ONLY use S3 and CANNOT use EC2.
+
+## 1. S3
+S3 is storage, not a server.
+
+Like Google Drive for apps. I put files in a Bucket, AWS gives me a website link.
+Bucket = Folder. Name must be globally unique in the whole world. That is why I used my name + date + random number.
+Object = File inside bucket. Example: index.html
+I learnt I do NOT need EC2 + Nginx to host a simple website. S3 can host a static website directly. That is cheaper and easier.
+
+## 2. S3 Static Website Hosting
+I enabled website hosting with aws s3 website
+Website URL format: http://<bucket>.s3-website.ap-south-1.amazonaws.com
+I learnt I must turn off Block Public Access + add a Bucket Policy that allows s3:GetObject for everyone, otherwise browser shows Access Denied.
+
+## 3. IAM
+IAM = Who can do What in AWS.
+
+User = A person / app. Example: rakshitha-s3-only
+Policy = Rule in JSON. Example: "Allow S3, Deny EC2"
+Role = Temporary permission for a service, not a person. I did not use Role in this lab.
+I learnt AWS has no default permission. New user has ZERO permission until I attach a policy.
+## 4. Least Privilege
+Least Privilege = Give only the permission needed, nothing extra.
+
+My S3 user needed S3 only, so I gave S3 only and explicitly denied EC2.
+In a real job, if I give a fresher full Admin access, they can delete production servers by mistake. Least Privilege prevents that.
+This is the #1 answer interviewers want to hear for "What is IAM?"
+## 5. How I Tested IAM
+I tested as the new user:
+aws ec2 describe-instances → Failed with AccessDenied — Correct, policy works.
+aws s3 ls → Worked — Correct, policy works.
+If EC2 had worked, my policy was wrong.
+## 6. Access Key / Secret Key Security
+Access Key ID = Like username. Secret Key = Like password.
+I learnt NEVER to paste Secret Key in chat, GitHub, or screenshots. If it leaks, anyone can use my AWS account.
+If a key leaks, I must delete it immediately with delete-access-key and create a new one.
+I learnt I cannot delete an IAM user if it still has Access Keys or attached policies. Order is: Delete Keys → Detach Policy → Delete User.
+## 7. Difference Lab 01 vs Lab 02
+Lab 01 - EC2	Lab 02 - S3
+Server, I manage OS	Storage, AWS manages it
+Need Nginx	No Nginx needed
+Need Security Group	Need Bucket Policy
+Pay per hour server runs	Pay per GB stored
+Good for dynamic apps	Good for static websites, backups
+Installation (Already Done in Lab 01)
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y unzip curl git
+aws configure
+aws sts get-caller-identity
+Commands Used (Full Lab)
+# Step 1: Unique Bucket Name
+```bash
+export BUCKET_NAME=rakshitha-lab02-$(date +%Y%m%d)-$RANDOM
+echo $BUCKET_NAME
+```
+# Step 2: Create Bucket
+```bash
+aws s3 mb s3://$BUCKET_NAME --region ap-south-1
+aws s3 ls
+```
+# Step 3: Create Website File
+```bash
+cat > /tmp/index.html << 'EOF'
+<h1>Hello from Rakshitha - Lab 02 S3</h1>
+<p>Website hosted on S3, no EC2 needed</p>
+EOF
+```
+# Step 4: Upload
+```bash
+aws s3 cp /tmp/index.html s3://$BUCKET_NAME/index.html
+aws s3 ls s3://$BUCKET_NAME/
+```
+# Step 5: Make Public + Enable Website
+```bash
+aws s3api put-public-access-block --bucket $BUCKET_NAME --public-access-block-configuration BlockPublicAcls=false,IgnorePublicAcls=false,BlockPublicPolicy=false,RestrictPublicBuckets=false
+aws s3api put-bucket-policy --bucket $BUCKET_NAME --policy "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PublicRead\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::$BUCKET_NAME/*\"}]}"
+aws s3 website s3://$BUCKET_NAME/ --index-document index.html
+echo "Open: http://$BUCKET_NAME.s3-website.ap-south-1.amazonaws.com"
+```
+# Step 6: Create IAM User + Policy
+```bash
+aws iam create-user --user-name rakshitha-s3-only
+cat > /tmp/s3-only-policy.json << 'EOF'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": ["s3:ListBucket", "s3:GetObject", "s3:PutObject"], "Resource": ["arn:aws:s3:::*"] },
+    { "Effect": "Deny", "Action": ["ec2:*"], "Resource": "*" }
+  ]
+}
+EOF
+aws iam create-policy --policy-name S3OnlyNoEC2 --policy-document file:///tmp/s3-only-policy.json
+aws iam list-policies --scope Local --query 'Policies[?PolicyName==`S3OnlyNoEC2`].Arn' --output text
+export POLICY_ARN=<PASTE-POLICY-ARN>
+aws iam attach-user-policy --user-name rakshitha-s3-only --policy-arn $POLICY_ARN
+aws iam list-attached-user-policies --user-name rakshitha-s3-only
+```
+# Step 7: Test as New User (Use keys safely, never paste Secret in chat)
+```bash
+aws iam create-access-key --user-name rakshitha-s3-only
+# Test EC2 should FAIL, S3 should WORK
+AWS_ACCESS_KEY_ID=<NEW-KEY> AWS_SECRET_ACCESS_KEY=<NEW-SECRET> aws ec2 describe-instances --region ap-south-1
+AWS_ACCESS_KEY_ID=<NEW-KEY> AWS_SECRET_ACCESS_KEY=<NEW-SECRET> aws s3 ls s3://$BUCKET_NAME/ --region ap-south-1
+```
+# Step 8: Cleanup - ORDER MATTERS
+```bash
+aws s3 rm s3://$BUCKET_NAME --recursive
+aws s3 rb s3://$BUCKET_NAME
+aws iam list-access-keys --user-name rakshitha-s3-only
+aws iam delete-access-key --user-name rakshitha-s3-only --access-key-id <KEY-ID>
+aws iam detach-user-policy --user-name rakshitha-s3-only --policy-arn $POLICY_ARN
+aws iam delete-policy --policy-arn $POLICY_ARN
+aws iam delete-user --user-name rakshitha-s3-only
+aws s3 ls
+aws iam list-users
+```
+## Screenshots
+screenshots/aws-s3-policy.png — S3 bucket + website open in browser
+screenshots/aws-iam-user.png — IAM user with S3OnlyNoEC2 policy attached
+screenshots/aws-iam-policyfors3.png — EC2 = AccessDenied, S3 = Success
+screenshots/aws-iam-accesskey -create accesskey
