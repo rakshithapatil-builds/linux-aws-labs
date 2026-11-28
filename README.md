@@ -57,13 +57,13 @@ du -sh /var/* - Go deeper
 Delete old logs in /var/log
 
 ## 3. Files & Permissions
-``bash
+```bash
 mkdir ~/cloud-lab
 echo "Hello Cloud" > ~/cloud-lab/welcome.txt
 ls -l ~/cloud-lab/
 chmod 600 ~/cloud-lab/welcome.txt
 sudo chown dev-user:devteam ~/cloud-lab/welcome.txt
-
+```
 ## What I learnt:
 chmod = Change permissions
 chown = Change owner
