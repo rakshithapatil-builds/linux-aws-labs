@@ -1,4 +1,4 @@
-Lab 01 — EC2 Web Server (Manual from Ubuntu WSL)
+<img width="1085" height="113" alt="aws-webserver-nginx" src="https://github.com/user-attachments/assets/81b6e606-6dc1-4c86-9d64-eee1cd753ef1" />Lab 01 — EC2 Web Server (Manual from Ubuntu WSL)
 Status: Done ✅
 Region: ap-south-1
 Tool: Ubuntu WSL only
@@ -246,3 +246,137 @@ screenshots/aws-s3-policy.png — S3 bucket + website open in browser
 screenshots/aws-iam-user.png — IAM user with S3OnlyNoEC2 policy attached
 screenshots/aws-iam-policyfors3.png — EC2 = AccessDenied, S3 = Success
 screenshots/aws-iam-accesskey -create accesskey
+
+## Lab 03 — VPC + Monitoring (Manual from Ubuntu WSL)
+
+## What I Did
+I built my own private network in AWS (VPC), put an EC2 inside it, made it a website, and watched it with CloudWatch.
+
+What I Learnt
+## 1. VPC
+VPC = My own network in the cloud.
+
+Lab 01 EC2 was in Default VPC (AWS gave it). Lab 03 I built my own.
+I used CIDR 10.1.0.0/16 = 65,536 IPs for my whole VPC. I used 10.1 not 10.0 to avoid clash with old VPC.
+## 2. CIDR
+CIDR = Short way to write how many IPs.
+10.1.0.0/16 = VPC, 65k IPs
+10.1.1.0/24 = Public Subnet, 256 IPs
+10.1.2.0/24 = Private Subnet, 256 IPs
+0.0.0.0/0 = Everyone / All internet
+Bigger number after / = Smaller network = Fewer IPs.
+## 3. Subnet
+Subnet = Part of VPC.
+
+Public Subnet (10.1.1.0/24) = Can reach internet. For web server. I enabled map-public-ip-on-launch so EC2 gets Public IP automatically.
+Private Subnet (10.1.2.0/24) = Cannot reach internet. For database. I did NOT attach IGW route to it.
+I learnt both subnets must be in same region as VPC. My VPC was in us-east-1, so subnets must be in us-east-1a, not ap-south-1a.
+## 4. Region Mistake I Made
+My aws configure default region was us-east-1, but I tried to create subnet in ap-south-1a.
+Error: Value (ap-south-1a) for parameter availabilityZone is invalid. Subnets can only be created in us-east-1a...
+I learnt: VPC, Subnets, IGW, EC2 must ALL be in same region. I fixed it by using us-east-1a for everything and setting aws configure set region us-east-1.
+## 5. Internet Gateway (IGW)
+IGW = Door to Internet.
+
+Without IGW, even Public Subnet cannot reach internet.
+I created IGW and attached it to my VPC.
+## 6. Route Table
+Route Table = Map for traffic.
+
+I created a Route Table with 2 routes:
+10.1.0.0/16 -> local (inside VPC)
+0.0.0.0/0 -> IGW (to internet)
+I associated it with Public Subnet ONLY. Private Subnet has no IGW route, so it stays private.
+## 7. EC2 in Custom VPC
+I learnt if I forget --subnet-id or --vpc-id, EC2 goes to Default VPC again.
+I launched EC2 with --subnet-id $PUBLIC_SUBNET and --security-group-ids $SG_ID where SG was created with --vpc-id $VPC_ID.
+I installed Nginx, changed /var/www/html/index.html, verified with curl localhost inside EC2 and curl http://$PUBLIC_IP from WSL + browser.
+## 8. CloudWatch
+CloudWatch = Monitoring / CCTV for EC2.
+
+I checked CPU with get-metric-statistics — it was 0-5% because Nginx was idle.
+I created an Alarm rakshitha-high-cpu: If CPU > 70% for 5 mins, alarm triggers. State was OK = CPU fine.
+In real jobs, CloudWatch alarms tell the team when server is overloaded.
+## 9. Cleanup Order
+I learnt cleanup must be in reverse order, otherwise AWS says "has dependencies":
+EC2 -> SG + Key + Alarm -> Detach IGW -> Delete IGW -> Delete Subnets -> Delete Route Table -> Delete VPC last.
+
+Commands Used 
+
+# Step 1: VPC
+```bash
+export VPC_CIDR=10.1.0.0/16
+aws ec2 create-vpc --cidr-block $VPC_CIDR --tag-specifications 'ResourceType=vpc,Tags=[{Key=Name,Value=rakshitha-vpc}]' --query 'Vpc.VpcId' --output text
+export VPC_ID=<PASTE-VPC-ID>
+```
+# Step 2: Subnets - BOTH in us-east-1a, NO SPACE
+```bash
+aws ec2 create-subnet --vpc-id $VPC_ID --cidr-block 10.1.1.0/24 --availability-zone us-east-1a --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=rakshitha-public-subnet}]' --query 'Subnet.SubnetId' --output text
+export PUBLIC_SUBNET=<PASTE-PUBLIC-SUBNET>
+aws ec2 create-subnet --vpc-id $VPC_ID --cidr-block 10.1.2.0/24 --availability-zone us-east-1a --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=rakshitha-private-subnet}]' --query 'Subnet.SubnetId' --output text
+export PRIVATE_SUBNET=<PASTE-PRIVATE-SUBNET>
+aws ec2 modify-subnet-attribute --subnet-id $PUBLIC_SUBNET --map-public-ip-on-launch
+```
+# Step 3: IGW + Route Table
+```bash
+aws ec2 create-internet-gateway --tag-specifications 'ResourceType=internet-gateway,Tags=[{Key=Name,Value=rakshitha-igw}]' --query 'InternetGateway.InternetGatewayId' --output text
+export IGW_ID=<PASTE-IGW-ID>
+aws ec2 attach-internet-gateway --internet-gateway-id $IGW_ID --vpc-id $VPC_ID
+aws ec2 create-route-table --vpc-id $VPC_ID --tag-specifications 'ResourceType=route-table,Tags=[{Key=Name,Value=rakshitha-public-rt}]' --query 'RouteTable.RouteTableId' --output text
+export RT_ID=<PASTE-RT-ID>
+aws ec2 create-route --route-table-id $RT_ID --destination-cidr-block 0.0.0.0/0 --gateway-id $IGW_ID
+aws ec2 associate-route-table --route-table-id $RT_ID --subnet-id $PUBLIC_SUBNET
+```
+# Step 4: SG in YOUR VPC
+```bash
+aws ec2 create-security-group --group-name rakshitha-vpc-sg --description "VPC Web SG" --vpc-id $VPC_ID --query 'GroupId' --output text
+export SG_ID=<PASTE-SG-ID>
+aws ec2 authorize-security-group-ingress --group-id $SG_ID --protocol tcp --port 22 --cidr 0.0.0.0/0
+aws ec2 authorize-security-group-ingress --group-id $SG_ID --protocol tcp --port 80 --cidr 0.0.0.0/0
+```
+# Step 5: Key + AMI + EC2 in YOUR Subnet
+```bash
+aws ec2 create-key-pair --key-name rakshitha-vpc-key --query 'KeyMaterial' --output text > ~/rakshitha-vpc-key.pem
+chmod 400 ~/rakshitha-vpc-key.pem
+export AMI_ID=$(aws ec2 describe-images --owners 099720109477 --filters "Name=name,Values=ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*" --query 'Images | sort_by(@, &CreationDate) | [-1].ImageId' --output text)
+aws ec2 run-instances --image-id $AMI_ID --count 1 --instance-type t2.micro --key-name rakshitha-vpc-key --security-group-ids $SG_ID --subnet-id $PUBLIC_SUBNET --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=rakshitha-vpc-web}]' --query 'Instances[0].InstanceId' --output text
+export INSTANCE_ID=<PASTE-INSTANCE-ID>
+aws ec2 describe-instances --instance-ids $INSTANCE_ID --query 'Reservations[0].Instances[0].[InstanceId,PublicIpAddress,PrivateIpAddress,State.Name]' --output table
+export PUBLIC_IP=<PASTE-PUBLIC-IP>
+```
+# Step 6: Nginx
+
+```bash
+ssh -i ~/rakshitha-vpc-key.pem ubuntu@$PUBLIC_IP
+sudo apt update && sudo apt install nginx -y
+sudo systemctl enable nginx
+echo "<h1>Hello from Rakshitha - Lab 03 VPC</h1>" | sudo tee /var/www/html/index.html
+curl localhost
+exit
+curl http://$PUBLIC_IP
+```
+# Step 7: CloudWatch
+```bash
+aws cloudwatch get-metric-statistics --namespace AWS/EC2 --metric-name CPUUtilization --dimensions Name=InstanceId,Value=$INSTANCE_ID --start-time $(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ) --end-time $(date -u +%Y-%m-%dT%H:%M:%SZ) --period 300 --statistics Average
+aws cloudwatch put-metric-alarm --alarm-name rakshitha-high-cpu --metric-name CPUUtilization --namespace AWS/EC2 --statistic Average --period 300 --threshold 70 --comparison-operator GreaterThanThreshold --dimensions Name=InstanceId,Value=$INSTANCE_ID --evaluation-periods 1
+aws cloudwatch describe-alarms --alarm-names rakshitha-high-cpu --query 'MetricAlarms[0].[AlarmName,StateValue,Threshold]' --output table
+```
+# Step 8: Cleanup - ORDER MATTERS
+```bash
+aws ec2 terminate-instances --instance-ids $INSTANCE_ID
+aws ec2 wait instance-terminated --instance-ids $INSTANCE_ID
+aws ec2 delete-security-group --group-id $SG_ID
+aws ec2 delete-key-pair --key-name rakshitha-vpc-key
+rm ~/rakshitha-vpc-key.pem
+aws cloudwatch delete-alarms --alarm-names rakshitha-high-cpu
+aws ec2 detach-internet-gateway --internet-gateway-id $IGW_ID --vpc-id $VPC_ID
+aws ec2 delete-internet-gateway --internet-gateway-id $IGW_ID
+aws ec2 delete-subnet --subnet-id $PUBLIC_SUBNET
+aws ec2 delete-subnet --subnet-id $PRIVATE_SUBNET
+aws ec2 delete-route-table --route-table-id $RT_ID
+aws ec2 delete-vpc --vpc-id $VPC_ID
+```
+## Screenshots
+screenshots/aws-igw-routetable.png — VPC + Subnets + IGW
+screenshots/aws-webserver-nginx..png — EC2 with Public IP + Browser page
+screenshots/aws-vpc&subnets.png — CloudWatch CPU / Alarm
